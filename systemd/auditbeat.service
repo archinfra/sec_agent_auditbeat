@@ -1,0 +1,24 @@
+[Unit]
+Description=Archinfra Auditbeat Security Agent
+Documentation=https://www.elastic.co/docs/reference/beats/auditbeat
+Wants=network-online.target
+After=network-online.target auditd.service
+ConditionPathExists=/usr/bin/auditbeat
+ConditionPathExists=/etc/auditbeat/auditbeat.yml
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0027
+EnvironmentFile=-/etc/auditbeat/auditbeat.env
+WorkingDirectory=/usr/share/auditbeat
+ExecStartPre=/usr/bin/auditbeat test config -e -c /etc/auditbeat/auditbeat.yml --path.home /usr/share/auditbeat --path.config /etc/auditbeat --path.data /var/lib/auditbeat --path.logs /var/log/auditbeat
+ExecStart=/usr/bin/auditbeat -e -c /etc/auditbeat/auditbeat.yml --path.home /usr/share/auditbeat --path.config /etc/auditbeat --path.data /var/lib/auditbeat --path.logs /var/log/auditbeat
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

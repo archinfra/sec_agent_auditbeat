@@ -1,0 +1,12 @@
+# Archinfra baseline rules for hosts where auditd owns rule management.
+-w /etc/passwd -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/gshadow -p wa -k identity
+-w /etc/sudoers -p wa -k privilege
+-w /etc/sudoers.d/ -p wa -k privilege
+-w /etc/ssh/sshd_config -p wa -k ssh_config
+-w /etc/hosts -p wa -k network_config
+-w /etc/hostname -p wa -k network_config
+-w /etc/systemd/system/ -p wa -k systemd_config
+-a always,exit -F arch=b64 -S execve,execveat -k command_exec
