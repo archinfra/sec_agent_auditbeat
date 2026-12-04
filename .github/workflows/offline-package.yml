@@ -23,12 +23,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: auditbeat-offline-${{ github.ref }}
+  group: auditbeat-offline-\${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build ${{ matrix.arch }} offline installer
+    name: Build \${{ matrix.arch }} offline installer
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +37,7 @@ jobs:
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    runs-on: \${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -50,8 +50,8 @@ jobs:
         id: meta
         shell: bash
         env:
-          VERSION_INPUT: ${{ inputs.version }}
-          DISTRIBUTION_INPUT: ${{ inputs.distribution }}
+          VERSION_INPUT: \${{ inputs.version }}
+          DISTRIBUTION_INPUT: \${{ inputs.distribution }}
         run: |
           VERSION="$VERSION_INPUT"
           DISTRIBUTION="$DISTRIBUTION_INPUT"
@@ -66,23 +66,23 @@ jobs:
 
       - name: Build installer
         env:
-          TARGET_ARCH: ${{ matrix.arch }}
-          VERSION: ${{ steps.meta.outputs.version }}
-          DISTRIBUTION: ${{ steps.meta.outputs.distribution }}
+          TARGET_ARCH: \${{ matrix.arch }}
+          VERSION: \${{ steps.meta.outputs.version }}
+          DISTRIBUTION: \${{ steps.meta.outputs.distribution }}
         run: |
           bash build.sh --arch "$TARGET_ARCH" --version "$VERSION" --distribution "$DISTRIBUTION"
 
       - name: Smoke test installer
         env:
-          TARGET_ARCH: ${{ matrix.arch }}
-          VERSION: ${{ steps.meta.outputs.version }}
+          TARGET_ARCH: \${{ matrix.arch }}
+          VERSION: \${{ steps.meta.outputs.version }}
         run: |
           bash tests/smoke.sh "dist/sec-agent-auditbeat-$VERSION-$TARGET_ARCH.run" "$TARGET_ARCH" "$VERSION"
 
       - name: Upload offline package
         uses: actions/upload-artifact@v4
         with:
-          name: auditbeat-offline-${{ matrix.arch }}
+          name: auditbeat-offline-\${{ matrix.arch }}
           path: |
             dist/*.run
             dist/*.run.sha256
@@ -91,7 +91,12 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      github.event_name == 'push' &&
+      (
+        startsWith(github.ref, 'refs/tags/v') ||
+        (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release:'))
+      )
     needs: [build]
     runs-on: ubuntu-24.04
     permissions:
@@ -110,9 +115,16 @@ jobs:
           sha256sum -c *.run.sha256
           ls -lh
 
-      - name: Publish release assets
+      - name: Publish GitHub Release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: \${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.run dist/*.run.sha256 \
-            --title "Archinfra Auditbeat $GITHUB_REF_NAME" --generate-notes
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            VERSION="$(tr -d '[:space:]' < VERSION)"
+            TAG="v$VERSION"
+          fi
+          gh release create "$TAG" dist/*.run dist/*.run.sha256 \
+            --target "$GITHUB_SHA" \
+            --title "Archinfra Auditbeat $TAG" --generate-notes
