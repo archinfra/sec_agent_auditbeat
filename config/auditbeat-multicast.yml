@@ -1,0 +1,40 @@
+auditbeat.modules:
+  - module: auditd
+    socket_type: multicast
+    resolve_ids: true
+    failure_mode: silent
+    backlog_limit: 8192
+    rate_limit: 0
+    backpressure_strategy: auto
+    include_raw_message: false
+  - module: file_integrity
+    paths: [/etc, /bin, /sbin, /usr/bin, /usr/sbin]
+    recursive: true
+    exclude_files:
+      - '(?i)\.sw[nop]$'
+      - '~$'
+      - '/\.git($|/)'
+    scan_at_start: true
+    scan_rate_per_sec: 20 MiB
+    max_file_size: 100 MiB
+    hash_types: [sha256]
+    backend: fsnotify
+  - module: system
+    datasets: [host, login, package, user]
+    period: 1m
+    state.period: 12h
+    user.detect_password_changes: true
+fields:
+  archinfra:
+    component: security-agent
+    agent: auditbeat
+    environment: "${AUDITBEAT_ENVIRONMENT:unknown}"
+fields_under_root: true
+processors:
+  - add_host_metadata: ~
+output.elasticsearch:
+  hosts: ["${AUDITBEAT_ES_HOST:http://127.0.0.1:9200}"]
+  username: "${AUDITBEAT_ES_USERNAME:}"
+  password: "${AUDITBEAT_ES_PASSWORD:}"
+logging.level: info
+logging.to_files: false
