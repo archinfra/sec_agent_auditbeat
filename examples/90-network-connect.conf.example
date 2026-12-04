@@ -1,0 +1,3 @@
+# Optional high-volume network syscall rules. Enable only after load testing.
+-a always,exit -F arch=b64 -S connect -k network_connect
+-a always,exit -F arch=b64 -S bind -k network_bind
