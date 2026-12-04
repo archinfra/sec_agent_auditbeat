@@ -62,7 +62,16 @@ build_one() {
   install -m 0644 examples/90-network-connect.conf.example "$tmp/payload/examples/"
   install -m 0644 docs/INSTALL.md "$tmp/payload/docs/"
   cat > "$tmp/payload/manifest.json" <<EOF
-{"package":"$PKG","package_version":"$VERSION","auditbeat_version":"$VERSION","distribution":"$DIST","architecture":"$arch","upstream_archive":"$archive","upstream_url":"$url","upstream_sha512":"$checksum"}
+{
+  "package": "$PKG",
+  "package_version": "$VERSION",
+  "auditbeat_version": "$VERSION",
+  "distribution": "$DIST",
+  "architecture": "$arch",
+  "upstream_archive": "$archive",
+  "upstream_url": "$url",
+  "upstream_sha512": "$checksum"
+}
 EOF
   if [[ "$HOST_ARCH" == "$arch" ]]; then
     "$tmp/payload/bin/auditbeat" version | grep -F "$VERSION"
