@@ -30,7 +30,12 @@ extract(){
   line="$(payload_line)" || die "payload marker missing"
   tail -n +"$line" "$SELF" | tar -xz -C "$dest"
 }
-value(){ awk -F '"' -v k="$2" '$2==k{print $4;exit}' "$1"; }
+value(){
+  local found
+  found="$(grep -Eo "\"$2\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$1" | head -n 1 || true)"
+  [[ -n "$found" ]] || return 1
+  printf '%s\n' "$found" | sed -E 's/^[^:]*:[[:space:]]*"([^"]*)".*/\1/'
+}
 verify_payload(){
   local p="$1" v out
   [[ -x "$p/bin/auditbeat" && -s "$p/manifest.json" && -s "$p/share/upstream/LICENSE.txt" ]] || die "invalid package payload"
@@ -108,6 +113,7 @@ ENV
       chmod 0600 "$ETC/auditbeat.env"
     fi
     if [[ "$MODE" == unicast && ( ! -f "$ETC/audit.rules.d/10-archinfra-base.conf" || "$FORCE" == 1 ) ]]; then
+      if [[ -f "$ETC/audit.rules.d/10-archinfra-base.conf" ]]; then cp -a "$ETC/audit.rules.d/10-archinfra-base.conf" "$ETC/audit.rules.d/10-archinfra-base.conf.bak.$(date +%Y%m%d%H%M%S)"; fi
       install -m 0640 "$P/config/audit.rules.d/10-archinfra-base.conf" "$ETC/audit.rules.d/10-archinfra-base.conf"
     fi
     chmod 0750 "$DATA" "$LOG"
