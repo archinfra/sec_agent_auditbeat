@@ -1,0 +1,95 @@
+"""Exercise the packaged modules without claiming the runner's audit socket."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+import yaml
+
+
+def check(ok, message):
+    if not ok:
+        raise SystemExit(f"[smoke] {message}")
+
+
+def profile(payload, mode, distribution, work):
+    cfg = yaml.safe_load((payload / f"config/auditbeat-{mode}.yml").read_text())
+    modules = cfg["auditbeat.modules"]
+    by_name = {m["module"]: m for m in modules}
+    expected = {"auditd", "file_integrity"}
+    if distribution == "default":
+        expected.add("system")
+    check(set(by_name) == expected and len(modules) == len(expected),
+          f"{distribution}/{mode}: unexpected modules {list(by_name)}")
+    check(all(m.get("enabled", True) is True for m in modules), "disabled module")
+    audit = by_name["auditd"]
+    check(audit["socket_type"] == mode, "wrong audit socket type")
+    rules = ["/etc/auditbeat/audit.rules.d/*.conf"] if mode == "unicast" else []
+    check(audit.get("audit_rule_files", []) == rules and not audit.get("audit_rules"),
+          "wrong audit rule ownership")
+
+    # CI is unprivileged. Keep the other shipped modules and their datasets.
+    modules.remove(audit)
+    by_name["file_integrity"]["paths"] = [str(work / "watch")]
+    if "system" in by_name:
+        system = by_name["system"]
+        check(system["datasets"] == ["host", "login", "package", "user"], "wrong datasets")
+        system["user.detect_password_changes"] = False
+        for name in ("wtmp", "btmp"):
+            (work / name).touch()
+            system[f"login.{name}_file_pattern"] = str(work / name)
+    del cfg["output.elasticsearch"]
+    cfg["output.console"] = {"pretty": False}
+    (work / "probe.yml").write_text(yaml.safe_dump(cfg))
+
+
+def run(payload, mode, distribution, work):
+    profile(payload, mode, distribution, work)
+    marker = work / "watch" / "archinfra-smoke"
+    marker.parent.mkdir()
+    marker.write_text("initial scan\n")
+    cmd = [payload / "bin/auditbeat", "run", "-e", "-c", "probe.yml",
+           "--path.home", payload, "--path.config", work,
+           "--path.data", work / "data", "--path.logs", work / "logs"]
+    # Keep host/user/package events out of the public Actions log.
+    with (work / "events").open("w") as events, subprocess.Popen(cmd, stdout=events) as proc:
+        try:
+            rc = proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise SystemExit("[smoke] shutdown timed out")
+            check(proc.returncode == 0, f"shutdown failed ({proc.returncode})")
+        else:
+            raise SystemExit(f"[smoke] {mode} exited early ({rc})")
+
+    saw_file = saw_system = False
+    with (work / "events").open() as events:
+        for line in events:
+            event = json.loads(line)
+            module = event.get("event", {}).get("module")
+            if module == "file_integrity" and event.get("file", {}).get("path") == str(marker):
+                saw_file = True
+            if module == "system" and "error" not in event:
+                saw_system = True
+    check(saw_file, f"{mode}: no FIM marker event")
+    check(distribution != "default" or saw_system, f"{mode}: no system event")
+    print(f"[smoke] {distribution}/{mode} runtime passed")
+
+
+if __name__ == "__main__":
+    directory, arch, version, dist = sys.argv[1:]
+    payload = Path(directory).resolve()
+    revision = (Path(__file__).resolve().parents[1] / "PACKAGE_REVISION").read_text().strip()
+    manifest = json.loads((payload / "manifest.json").read_text())
+    expected = {"architecture": arch, "distribution": dist, "auditbeat_version": version,
+                "package_version": f"{version}-r{revision}"}
+    for key, value in expected.items():
+        check(manifest[key] == value, f"expected {key}={value}, got {manifest[key]}")
+    for mode in ("multicast", "unicast"):
+        with TemporaryDirectory() as tmp:
+            run(payload, mode, dist, Path(tmp).resolve())

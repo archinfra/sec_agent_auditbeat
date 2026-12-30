@@ -84,6 +84,22 @@ case "$ACTION" in
     if [[ "$MODE" == unicast ]] && { systemctl is-active --quiet auditd.service 2>/dev/null || systemctl is-enabled --quiet auditd.service 2>/dev/null; }; then die "auditd.service is active/enabled; stop and disable it or use multicast"; fi
     if [[ "$MODE" == multicast ]] && ! systemctl is-active --quiet auditd.service 2>/dev/null; then echo "[auditbeat][WARN] auditd is not active; multicast mode does not load rules" >&2; fi
 
+    # Check retained configuration before changing the installed binary or unit.
+    if [[ -f "$ETC/auditbeat.yml" && "$FORCE" == 0 ]]; then
+      OLD_MODE="$(cat "$ETC/auditbeat.mode" 2>/dev/null || true)"
+      [[ -z "$OLD_MODE" || "$OLD_MODE" == "$MODE" ]] || die "existing config mode differs; review before using --force-config"
+      if [[ "$(value "$P/manifest.json" distribution)" == oss ]]; then
+        # Let Auditbeat normalize YAML (including quoted and inline mappings).
+        # Never log the exported configuration, which could contain credentials.
+        if ! "$P/bin/auditbeat" export config -c "$ETC/auditbeat.yml" \
+          --path.home "$P" --path.config "$ETC" --path.data "$DATA" --path.logs "$TMP/logs" |
+          awk '/^[[:space:]]*(-[[:space:]]+)?module:[[:space:]]+system[[:space:]]*$/ {found=1}
+               END {if (found) {print "OSS does not include the system module." > "/dev/stderr"; exit 1}}'; then
+          die "Cannot reuse $ETC/auditbeat.yml with OSS. Review the config, remove any system module or use the default distribution. --force-config replaces managed files."
+        fi
+      fi
+    fi
+
     install -d -m 0755 /usr/bin "$ETC" "$ETC/audit.rules.d" "$DATA" "$LOG" "$SHARE" /usr/share/doc/sec-agent-auditbeat /usr/share/auditbeat/share/auditd /usr/share/auditbeat/examples
     install -m 0755 "$P/bin/auditbeat" /usr/bin/auditbeat
     install -m 0644 "$P/manifest.json" "$SHARE/manifest.json"
@@ -96,8 +112,6 @@ case "$ACTION" in
 
     if [[ -f "$ETC/auditbeat.yml" && "$FORCE" == 0 ]]; then
       log "preserving existing $ETC/auditbeat.yml"
-      OLD_MODE="$(cat "$ETC/auditbeat.mode" 2>/dev/null || true)"
-      [[ -z "$OLD_MODE" || "$OLD_MODE" == "$MODE" ]] || die "existing config mode differs; use --force-config"
     else
       if [[ -f "$ETC/auditbeat.yml" ]]; then cp -a "$ETC/auditbeat.yml" "$ETC/auditbeat.yml.bak.$(date +%Y%m%d%H%M%S)"; fi
       install -m 0640 "$P/config/auditbeat-$MODE.yml" "$ETC/auditbeat.yml"
@@ -121,7 +135,18 @@ ENV
     systemctl daemon-reload
     /usr/bin/auditbeat test config -e -c "$ETC/auditbeat.yml" --path.home "$SHARE" --path.config "$ETC" --path.data "$DATA" --path.logs "$LOG" || die "Auditbeat config validation failed"
     systemctl enable auditbeat.service
-    if [[ "$NO_START" == 0 ]]; then systemctl restart auditbeat.service; systemctl is-active --quiet auditbeat.service || die "Auditbeat did not start; inspect journalctl -u auditbeat"; fi
+    if [[ "$NO_START" == 0 ]]; then
+      systemctl restart auditbeat.service
+      # Type=simple can report active before the modules finish initializing.
+      START_PID="$(systemctl show -p MainPID --value auditbeat.service)"
+      for ((i=0; i<6; i++)); do
+        sleep 1
+        [[ "$START_PID" =~ ^[1-9][0-9]*$ ]] &&
+          systemctl is-active --quiet auditbeat.service &&
+          [[ "$(systemctl show -p MainPID --value auditbeat.service)" == "$START_PID" ]] ||
+          die "Auditbeat stopped or restarted during startup; inspect journalctl -u auditbeat"
+      done
+    fi
     log "installed in $MODE mode; config=$ETC/auditbeat.yml"
     ;;
   status)

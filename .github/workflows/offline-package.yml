@@ -44,7 +44,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y curl file gzip tar
+          sudo apt-get install -y curl file gzip tar python3-yaml
 
       - name: Resolve build metadata
         id: meta
@@ -57,11 +57,16 @@ jobs:
           DISTRIBUTION="$DISTRIBUTION_INPUT"
           if [[ -z "$VERSION" ]]; then VERSION="$(tr -d '[:space:]' < VERSION)"; fi
           if [[ -z "$DISTRIBUTION" ]]; then DISTRIBUTION="oss"; fi
-          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
-            echo "Release tag $GITHUB_REF_NAME must match v$VERSION" >&2
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]
+          REVISION="$(tr -d '[:space:]' < PACKAGE_REVISION)"
+          [[ "$REVISION" =~ ^[1-9][0-9]*$ ]]
+          PACKAGE_VERSION="$VERSION-r$REVISION"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$PACKAGE_VERSION" ]]; then
+            echo "Release tag $GITHUB_REF_NAME must match v$PACKAGE_VERSION" >&2
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "package_version=$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
           echo "distribution=$DISTRIBUTION" >> "$GITHUB_OUTPUT"
 
       - name: Build installer
@@ -76,8 +81,24 @@ jobs:
         env:
           TARGET_ARCH: ${{ matrix.arch }}
           VERSION: ${{ steps.meta.outputs.version }}
+          PACKAGE_VERSION: ${{ steps.meta.outputs.package_version }}
+          DISTRIBUTION: ${{ steps.meta.outputs.distribution }}
         run: |
-          bash tests/smoke.sh "dist/sec-agent-auditbeat-$VERSION-$TARGET_ARCH.run" "$TARGET_ARCH" "$VERSION"
+          SUFFIX=""
+          if [[ "$DISTRIBUTION" == default ]]; then SUFFIX="-default"; fi
+          bash tests/smoke.sh "dist/sec-agent-auditbeat-$PACKAGE_VERSION$SUFFIX-$TARGET_ARCH.run" "$TARGET_ARCH" "$VERSION" "$DISTRIBUTION"
+
+      - name: Test optional default distribution without publishing it
+        if: github.event_name == 'pull_request'
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          PACKAGE_VERSION: ${{ steps.meta.outputs.package_version }}
+        run: |
+          OUT="$(mktemp -d)"
+          trap 'rm -rf -- "$OUT"' EXIT
+          bash build.sh --arch "$TARGET_ARCH" --version "$VERSION" --distribution default --out-dir "$OUT"
+          bash tests/smoke.sh "$OUT/sec-agent-auditbeat-$PACKAGE_VERSION-default-$TARGET_ARCH.run" "$TARGET_ARCH" "$VERSION" default
 
       - name: Upload offline package
         uses: actions/upload-artifact@v4
@@ -113,20 +134,48 @@ jobs:
 
       - name: Verify release checksums
         run: |
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          REVISION="$(tr -d '[:space:]' < PACKAGE_REVISION)"
           cd dist
-          sha256sum -c *.run.sha256
+          for arch in amd64 arm64; do
+            package="sec-agent-auditbeat-$VERSION-r$REVISION-$arch.run"
+            test -s "$package"
+            sha256sum -c "$package.sha256"
+            sha256sum "$package" "$package.sha256"
+          done
           ls -lh
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            TAG="$GITHUB_REF_NAME"
-          else
-            VERSION="$(tr -d '[:space:]' < VERSION)"
-            TAG="v$VERSION"
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          REVISION="$(tr -d '[:space:]' < PACKAGE_REVISION)"
+          TAG="v$VERSION-r$REVISION"
+          notes=(--generate-notes)
+          if [[ -s "docs/releases/$TAG.md" ]]; then
+            notes=(--notes-file "docs/releases/$TAG.md")
           fi
-          gh release create "$TAG" dist/*.run dist/*.run.sha256 \
+          gh release create "$TAG" dist/sec-agent-auditbeat-"$VERSION-r$REVISION"-{amd64,arm64}.run{,.sha256} \
             --target "$GITHUB_SHA" \
-            --title "Archinfra Auditbeat $TAG" --generate-notes
+            --title "Archinfra Auditbeat $TAG" "${notes[@]}"
+
+      - name: Flag the affected v9.5.7 installer after publishing its replacement
+        if: github.repository == 'archinfra/sec_agent_auditbeat'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$(cat VERSION)-r$(cat PACKAGE_REVISION)" == 9.5.7-r1 ]] || exit 0
+          old="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v9.5.7")"
+          id="$(jq -r .id <<< "$old")"
+          jq -r '.body // ""' <<< "$old" > "$RUNNER_TEMP/original.md"
+          if ! grep -qF 'v9.5.7-r1' "$RUNNER_TEMP/original.md"; then
+            {
+              echo '> [!WARNING]'
+              echo '> The OSS profiles in this release can fail at startup because they enable the unavailable system module. Use [v9.5.7-r1](https://github.com/archinfra/sec_agent_auditbeat/releases/tag/v9.5.7-r1) and follow its upgrade instructions.'
+              echo
+              cat "$RUNNER_TEMP/original.md"
+            } > "$RUNNER_TEMP/notice.md"
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
+              -F "body=@$RUNNER_TEMP/notice.md" -f make_latest=false --silent
+          fi
