@@ -81,7 +81,7 @@ To run the smoke tests locally, install Python 3 and PyYAML on the build host an
     bash tests/smoke.sh dist/sec-agent-auditbeat-9.5.7-r1-amd64.run amd64 9.5.7 oss
     bash tests/smoke.sh dist/sec-agent-auditbeat-9.5.7-r1-default-amd64.run amd64 9.5.7 default
 
-The tests check the exact packaged profiles, then run isolated copies with console output and a temporary FIM watch. They require a file event and, for the default build, a system event. The probe omits the kernel audit module, uses empty login files and disables password-change detection. Verify audit delivery and privileged datasets separately on disposable VMs with the production profiles.
+The tests check the exact packaged profiles, then run isolated copies with console output and a temporary FIM watch. They require a file event and, for the default build, host, user and package events. On Ubuntu runners with both package managers, CI initializes a private RPM database for the probe and reads the real dpkg inventory. The probe omits the kernel audit module, uses empty login files and disables password-change detection. Verify audit delivery and privileged datasets separately on disposable VMs with the production profiles.
 
 ## Compatibility
 

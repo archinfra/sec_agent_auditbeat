@@ -46,6 +46,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y curl file gzip tar python3-yaml
 
+      - name: Prepare isolated RPM database for mixed-package Ubuntu runners
+        if: github.event_name == 'pull_request' || inputs.distribution == 'default'
+        run: |
+          if [[ -d /var/lib/rpm && -d /var/lib/dpkg ]]; then
+            command -v rpm >/dev/null || sudo apt-get install -y rpm
+            db_home="$(mktemp -d "$RUNNER_TEMP/rpm-home.XXXXXX")"
+            mkdir -p "$db_home/db"
+            printf '%%_dbpath %s/db\n' "$db_home" > "$db_home/.rpmmacros"
+            HOME="$db_home" rpm --dbpath "$db_home/db" --initdb
+            echo "AUDITBEAT_TEST_HOME=$db_home" >> "$GITHUB_ENV"
+          fi
+
       - name: Resolve build metadata
         id: meta
         shell: bash

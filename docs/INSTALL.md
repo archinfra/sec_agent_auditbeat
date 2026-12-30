@@ -89,6 +89,7 @@ Configuration and state are preserved by default. Use uninstall --purge to remov
 ## Notes
 
 - OSS profiles enable auditd and file_integrity. Only `bash build.sh --arch amd64 --distribution default` (or arm64) adds the beta system module with the host, login, package and user datasets. Its configuration key is `datasets`.
+- On systems with both `/var/lib/rpm` and `/var/lib/dpkg`, the optional system/package dataset queries RPM first. An RPM database error can also prevent dpkg events. Verify the inventory and RPM database access under the service account if the journal shows `error listing RPM packages`. Do not delete the host package database.
 - The FIM fsnotify backend does not identify the modifying process.
 - Validate Ubuntu amd64/arm64 and Kylin V10 behavior before production rollout.
 - Upstream LICENSE.txt and NOTICE.txt (when provided) are included in the package.

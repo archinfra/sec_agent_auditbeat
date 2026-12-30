@@ -1,5 +1,6 @@
 """Exercise the packaged modules without claiming the runner's audit socket."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -55,8 +56,11 @@ def run(payload, mode, distribution, work):
     cmd = [payload / "bin/auditbeat", "run", "-e", "-c", "probe.yml",
            "--path.home", payload, "--path.config", work,
            "--path.data", work / "data", "--path.logs", work / "logs"]
+    env = os.environ.copy()
+    if distribution == "default" and "AUDITBEAT_TEST_HOME" in env:
+        env["HOME"] = env["AUDITBEAT_TEST_HOME"]
     # Keep host/user/package events out of the public Actions log.
-    with (work / "events").open("w") as events, subprocess.Popen(cmd, stdout=events) as proc:
+    with (work / "events").open("w") as events, subprocess.Popen(cmd, stdout=events, env=env) as proc:
         try:
             # Trigger a live change after launch, independent of the initial scan.
             for tick in range(1, 13):
@@ -77,18 +81,26 @@ def run(payload, mode, distribution, work):
                     raise SystemExit("[smoke] shutdown timed out")
         check(proc.returncode == 0, f"shutdown failed ({proc.returncode})")
 
-    saw_file = saw_system = False
+    saw_file = False
+    datasets = set()
+    errors = 0
     with (work / "events").open() as events:
         for line in events:
             event = json.loads(line)
             module = event.get("event", {}).get("module")
-            if (module == "file_integrity" and "error" not in event
-                    and event.get("file", {}).get("path") == str(marker)):
+            if "error" in event:
+                errors += 1
+                continue
+            if module == "file_integrity" and event.get("file", {}).get("path") == str(marker):
                 saw_file = True
-            if module == "system" and "error" not in event:
-                saw_system = True
+            if module == "system":
+                datasets.add(event["event"].get("dataset", "").split(".")[-1])
     check(saw_file, f"{mode}: no FIM marker event ({(work / 'events').stat().st_size} output bytes)")
-    check(distribution != "default" or saw_system, f"{mode}: no system event")
+    if distribution == "default":
+        # Empty wtmp/btmp fixtures exercise login startup without inventing logins.
+        missing = {"host", "user", "package"} - datasets
+        check(not missing, f"{mode}: no events for {sorted(missing)}, received {sorted(datasets)}")
+    check(errors == 0, f"{mode}: received {errors} error events")
     print(f"[smoke] {distribution}/{mode} runtime passed")
 
 
