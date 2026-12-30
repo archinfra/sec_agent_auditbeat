@@ -41,6 +41,10 @@ def profile(payload, mode, distribution, work):
             system[f"login.{name}_file_pattern"] = str(work / name)
     del cfg["output.elasticsearch"]
     cfg["output.console"] = {"pretty": False}
+    # 9.5.7 staggers module startup by up to 10s and can batch small outputs.
+    # Disable both delays for this probe only.
+    cfg["auditbeat.max_start_delay"] = "0s"
+    cfg["queue.mem"] = {"flush.timeout": "0s"}
     (work / "probe.yml").write_text(yaml.safe_dump(cfg))
 
 
@@ -48,35 +52,42 @@ def run(payload, mode, distribution, work):
     profile(payload, mode, distribution, work)
     marker = work / "watch" / "archinfra-smoke"
     marker.parent.mkdir()
-    marker.write_text("initial scan\n")
     cmd = [payload / "bin/auditbeat", "run", "-e", "-c", "probe.yml",
            "--path.home", payload, "--path.config", work,
            "--path.data", work / "data", "--path.logs", work / "logs"]
     # Keep host/user/package events out of the public Actions log.
     with (work / "events").open("w") as events, subprocess.Popen(cmd, stdout=events) as proc:
         try:
-            rc = proc.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                raise SystemExit("[smoke] shutdown timed out")
-            check(proc.returncode == 0, f"shutdown failed ({proc.returncode})")
-        else:
-            raise SystemExit(f"[smoke] {mode} exited early ({rc})")
+            # Trigger a live change after launch, independent of the initial scan.
+            for tick in range(1, 13):
+                try:
+                    rc = proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    if tick in (2, 5, 9):
+                        marker.write_text(f"change {tick}\n")
+                else:
+                    raise SystemExit(f"[smoke] {mode} exited early ({rc})")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    raise SystemExit("[smoke] shutdown timed out")
+        check(proc.returncode == 0, f"shutdown failed ({proc.returncode})")
 
     saw_file = saw_system = False
     with (work / "events").open() as events:
         for line in events:
             event = json.loads(line)
             module = event.get("event", {}).get("module")
-            if module == "file_integrity" and event.get("file", {}).get("path") == str(marker):
+            if (module == "file_integrity" and "error" not in event
+                    and event.get("file", {}).get("path") == str(marker)):
                 saw_file = True
             if module == "system" and "error" not in event:
                 saw_system = True
-    check(saw_file, f"{mode}: no FIM marker event")
+    check(saw_file, f"{mode}: no FIM marker event ({(work / 'events').stat().st_size} output bytes)")
     check(distribution != "default" or saw_system, f"{mode}: no system event")
     print(f"[smoke] {distribution}/{mode} runtime passed")
 

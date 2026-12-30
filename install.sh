@@ -139,7 +139,8 @@ ENV
       systemctl restart auditbeat.service
       # Type=simple can report active before the modules finish initializing.
       START_PID="$(systemctl show -p MainPID --value auditbeat.service)"
-      for ((i=0; i<6; i++)); do
+      # Cover the upstream default random module startup delay of up to 10s.
+      for ((i=0; i<12; i++)); do
         sleep 1
         [[ "$START_PID" =~ ^[1-9][0-9]*$ ]] &&
           systemctl is-active --quiet auditbeat.service &&
